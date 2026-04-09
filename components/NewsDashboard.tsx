@@ -1,8 +1,7 @@
 'use client';
 
-import { useState, useEffect, useCallback, useMemo } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { GoogleGenAI, Type } from '@google/genai';
-import Image from 'next/image';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   Newspaper, 
@@ -28,7 +27,9 @@ import {
   Trash2
 } from 'lucide-react';
 
-// Category type
+// Initialize Gemini API
+const ai = new GoogleGenAI({ apiKey: process.env.NEXT_PUBLIC_GEMINI_API_KEY });
+
 type Category = 'Technology' | 'Electric Vehicles' | 'Artificial Intelligence' | 'Finance and Investment' | 'Stocks';
 
 interface NewsItem {
@@ -50,9 +51,6 @@ interface GeneratedPost {
 }
 
 export default function NewsDashboard() {
-  // Initialize Gemini API inside the component to ensure it's client-side and avoids module-load issues
-  const ai = useMemo(() => new GoogleGenAI({ apiKey: process.env.NEXT_PUBLIC_GEMINI_API_KEY || '' }), []);
-
   const [activeCategory, setActiveCategory] = useState<Category>('Technology');
   const [viewMode, setViewMode] = useState<'news' | 'drafts' | 'calendar'>('news');
   const [isFetching, setIsFetching] = useState(false);
@@ -307,54 +305,26 @@ export default function NewsDashboard() {
     });
   };
 
-  const postToFacebook = useCallback(async (text: string, imageUrl: string | null, url: string) => {
+  const postToFacebook = async (text: string, imageUrl: string | null, url: string) => {
     if (!fbSettings.token || !fbSettings.pageId) return;
 
     try {
-      let endpoint = `https://graph.facebook.com/v19.0/${fbSettings.pageId}/feed`;
+      // In a real scenario, we'd use the Facebook Graph API
+      // For images, we'd first upload to /photos or use a public URL
+      // Since we have base64, we'd need to handle that specifically or use a proxy
       
-      // If we have an image, we should post to /photos instead for better engagement
-      if (imageUrl && imageUrl.startsWith('data:image')) {
-        endpoint = `https://graph.facebook.com/v19.0/${fbSettings.pageId}/photos`;
-        
-        // Convert base64 to Blob
-        const base64Data = imageUrl.split(',')[1];
-        const mimeType = imageUrl.split(',')[0].split(':')[1].split(';')[0];
-        const byteCharacters = atob(base64Data);
-        const byteNumbers = new Array(byteCharacters.length);
-        for (let i = 0; i < byteCharacters.length; i++) {
-          byteNumbers[i] = byteCharacters.charCodeAt(i);
-        }
-        const byteArray = new Uint8Array(byteNumbers);
-        const blob = new Blob([byteArray], { type: mimeType });
+      const response = await fetch(`https://graph.facebook.com/v19.0/${fbSettings.pageId}/feed`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          message: text,
+          link: url,
+          access_token: fbSettings.token,
+        }),
+      });
 
-        const formData = new FormData();
-        formData.append('source', blob);
-        formData.append('message', `${text}\n\nRead more: ${url}`);
-        formData.append('access_token', fbSettings.token);
-
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          body: formData,
-        });
-
-        const result = await response.json();
-        if (result.error) throw new Error(result.error.message);
-      } else {
-        // Fallback to simple feed post if no image
-        const response = await fetch(endpoint, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            message: text,
-            link: url,
-            access_token: fbSettings.token,
-          }),
-        });
-
-        const result = await response.json();
-        if (result.error) throw new Error(result.error.message);
-      }
+      const result = await response.json();
+      if (result.error) throw new Error(result.error.message);
 
       setSuccessMessage("Successfully posted to Facebook!");
       setTimeout(() => setSuccessMessage(null), 3000);
@@ -362,11 +332,53 @@ export default function NewsDashboard() {
       console.error("Facebook Post Error:", err);
       setError(`Facebook Post Failed: ${err.message}`);
     }
-  }, [fbSettings.token, fbSettings.pageId]);
+  };
 
-  const getNewsItems = useCallback(async (category: Category) => {
+  // Auto-fetch effect
+  useEffect(() => {
+    let interval: NodeJS.Timeout;
+    if (fbSettings.autoFetch) {
+      interval = setInterval(() => {
+        fetchNews(activeCategory);
+        setLastFetchTime(Date.now());
+      }, fbSettings.fetchInterval * 60 * 1000);
+    }
+    return () => clearInterval(interval);
+  }, [fbSettings.autoFetch, fbSettings.fetchInterval, activeCategory]);
+
+  const saveAsDraft = (item: NewsItem, post: GeneratedPost) => {
+    setDrafts(prev => ({
+      ...prev,
+      [item.url]: { ...post, newsItem: item, isDraft: true }
+    }));
+    // Remove from generated posts if it was there
+    setGeneratedPosts(prev => {
+      const next = { ...prev };
+      delete next[item.url];
+      return next;
+    });
+  };
+
+  const deleteDraft = (url: string) => {
+    setDrafts(prev => {
+      const next = { ...prev };
+      delete next[url];
+      return next;
+    });
+  };
+
+  const categories: { id: Category; icon: ReactNode; label: string }[] = [
+    { id: 'Technology', icon: <Newspaper className="w-5 h-5" />, label: 'Technology' },
+    { id: 'Electric Vehicles', icon: <Car className="w-5 h-5" />, label: 'EVs' },
+    { id: 'Artificial Intelligence', icon: <Cpu className="w-5 h-5" />, label: 'AI' },
+    { id: 'Finance and Investment', icon: <TrendingUp className="w-5 h-5" />, label: 'Finance' },
+    { id: 'Stocks', icon: <LineChart className="w-5 h-5" />, label: 'Stocks' },
+  ];
+
+  const fetchNews = async (category: Category) => {
     setIsFetching(true);
     setError(null);
+    setNews([]);
     
     try {
       const response = await ai.models.generateContent({
@@ -396,33 +408,18 @@ export default function NewsDashboard() {
       if (response.text) {
         const parsedNews = JSON.parse(response.text) as NewsItem[];
         setNews(parsedNews);
-        return parsedNews;
       } else {
         throw new Error("No content returned from the model.");
       }
     } catch (err: any) {
       console.error("Error fetching news:", err);
       setError(err.message || "Failed to fetch news. Please try again.");
-      return [];
     } finally {
       setIsFetching(false);
     }
-  }, [ai]);
+  };
 
-  const saveAsDraft = useCallback((item: NewsItem, post: GeneratedPost) => {
-    setDrafts(prev => ({
-      ...prev,
-      [item.url]: { ...post, newsItem: item, isDraft: true }
-    }));
-    // Remove from generated posts if it was there
-    setGeneratedPosts(prev => {
-      const next = { ...prev };
-      delete next[item.url];
-      return next;
-    });
-  }, []);
-
-  const generatePost = useCallback(async (item: NewsItem): Promise<GeneratedPost | null> => {
+  const generatePost = async (item: NewsItem) => {
     setIsGenerating(prev => ({ ...prev, [item.url]: true }));
     setPostErrors(prev => ({ ...prev, [item.url]: '' }));
     
@@ -431,7 +428,7 @@ export default function NewsDashboard() {
     let currentStep = "Text generation";
 
     try {
-      // 1. Generate Facebook Post Text
+      // 1. Generate Facebook Post Text (in Thai as requested by user context)
       const textResponse = await ai.models.generateContent({
         model: 'gemini-3-flash-preview',
         contents: `Write a catchy Facebook post in Thai for this news article. 
@@ -479,95 +476,27 @@ export default function NewsDashboard() {
       }
       if (!imageUrl) throw new Error("No image data returned.");
 
-      const newPost = { text: postText, imageUrl, newsItem: item };
-      
-      if (draftModeEnabled) {
-        saveAsDraft(item, newPost);
-        setSuccessMessage("Post saved to drafts!");
-      } else {
-        setGeneratedPosts(prev => ({
-          ...prev,
-          [item.url]: newPost
-        }));
-        setSuccessMessage("Post generated successfully!");
-      }
-      setTimeout(() => setSuccessMessage(null), 3000);
-      return newPost;
-
     } catch (err: any) {
       console.error(`Error during ${currentStep}:`, err);
       setPostErrors(prev => ({ ...prev, [item.url]: `${currentStep} failed: ${err.message}` }));
-      return null;
     } finally {
+      if (postText) {
+        const newPost = { text: postText, imageUrl, newsItem: item };
+        if (draftModeEnabled) {
+          saveAsDraft(item, newPost);
+          setSuccessMessage("Post saved to drafts!");
+        } else {
+          setGeneratedPosts(prev => ({
+            ...prev,
+            [item.url]: newPost
+          }));
+          setSuccessMessage("Post generated successfully!");
+        }
+        setTimeout(() => setSuccessMessage(null), 3000);
+      }
       setIsGenerating(prev => ({ ...prev, [item.url]: false }));
     }
-  }, [ai, imageStyle, imageAspectRatio, draftModeEnabled, saveAsDraft]);
-
-  const processAutoPipeline = useCallback(async (items: NewsItem[]) => {
-    if (!fbSettings.token || !fbSettings.pageId) {
-      setError("Auto-post failed: Facebook settings are incomplete.");
-      return;
-    }
-
-    setSuccessMessage(`Auto-processing ${items.length} news items...`);
-    
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      
-      // Skip if already generated or drafted
-      if (generatedPosts[item.url] || drafts[item.url]) continue;
-
-      // 1. Generate Post (Text + Image)
-      const post = await generatePost(item);
-      
-      if (post && fbSettings.autoPost) {
-        // 2. Wait for delay between posts to avoid spamming
-        if (i > 0) {
-          await new Promise(resolve => setTimeout(resolve, fbSettings.postDelay * 60 * 1000));
-        }
-        
-        // 3. Post to Facebook
-        await postToFacebook(post.text, post.imageUrl, item.url);
-      }
-    }
-  }, [fbSettings.token, fbSettings.pageId, fbSettings.autoPost, fbSettings.postDelay, generatedPosts, drafts, generatePost, postToFacebook]);
-
-  // Auto-fetch effect
-  useEffect(() => {
-    let interval: NodeJS.Timeout;
-    
-    const runPipeline = async () => {
-      const newItems = await getNewsItems(activeCategory);
-      setLastFetchTime(Date.now());
-      
-      if (fbSettings.autoPost && newItems.length > 0) {
-        processAutoPipeline(newItems);
-      }
-    };
-
-    if (fbSettings.autoFetch) {
-      runPipeline(); // Initial run
-      interval = setInterval(runPipeline, fbSettings.fetchInterval * 60 * 1000);
-    }
-    
-    return () => clearInterval(interval);
-  }, [fbSettings.autoFetch, fbSettings.fetchInterval, activeCategory, fbSettings.autoPost, fbSettings.token, fbSettings.pageId, getNewsItems, processAutoPipeline]);
-
-  const deleteDraft = (url: string) => {
-    setDrafts(prev => {
-      const next = { ...prev };
-      delete next[url];
-      return next;
-    });
   };
-
-  const categories: { id: Category; icon: React.ReactNode; label: string }[] = [
-    { id: 'Technology', icon: <Newspaper className="w-5 h-5" />, label: 'Technology' },
-    { id: 'Electric Vehicles', icon: <Car className="w-5 h-5" />, label: 'EVs' },
-    { id: 'Artificial Intelligence', icon: <Cpu className="w-5 h-5" />, label: 'AI' },
-    { id: 'Finance and Investment', icon: <TrendingUp className="w-5 h-5" />, label: 'Finance' },
-    { id: 'Stocks', icon: <LineChart className="w-5 h-5" />, label: 'Stocks' },
-  ];
 
   const copyToClipboard = (text: string, url: string) => {
     navigator.clipboard.writeText(text);
@@ -738,7 +667,7 @@ export default function NewsDashboard() {
             </div>
 
             <button
-              onClick={() => getNewsItems(activeCategory)}
+              onClick={() => fetchNews(activeCategory)}
               disabled={isFetching}
               className="w-full sm:w-auto flex items-center justify-center gap-2 bg-gray-900 hover:bg-gray-800 text-white px-6 py-2.5 rounded-xl font-medium transition-all disabled:opacity-70 disabled:cursor-not-allowed shadow-sm"
             >
@@ -1018,12 +947,10 @@ export default function NewsDashboard() {
                       {generatedPosts[item.url].imageUrl ? (
                         <div className="space-y-4">
                           <div className="rounded-xl overflow-hidden border border-gray-200 shadow-sm relative group bg-black">
-                            <Image 
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img 
                               src={generatedPosts[item.url].imageUrl!} 
                               alt="Generated illustration" 
-                              width={800}
-                              height={800}
-                              referrerPolicy="no-referrer"
                               className="w-full h-auto object-cover transition-all duration-200"
                               style={{
                                 filter: `brightness(${imageAdjustments[item.url]?.brightness ?? 100}%) contrast(${imageAdjustments[item.url]?.contrast ?? 100}%) blur(${imageAdjustments[item.url]?.blur ?? 0}px)`,
@@ -1192,7 +1119,7 @@ export default function NewsDashboard() {
                       {scheduledPosts[item.url] && (
                         <div className="mt-3 p-3 bg-green-50 border border-green-200 rounded-lg text-sm text-green-700 flex items-center gap-2">
                           <CheckCircle2 className="w-4 h-4" />
-                          Successfully scheduled for {new Date(scheduledPosts[item.url].scheduledDate || '').toLocaleString()}
+                          Successfully scheduled for {new Date(scheduledPosts[item.url].scheduledDate!).toLocaleString()}
                         </div>
                       )}
                     </motion.div>
@@ -1242,14 +1169,7 @@ export default function NewsDashboard() {
 
                     {draft.imageUrl && (
                       <div className="rounded-xl overflow-hidden border border-gray-200 mb-4 relative group">
-                        <Image 
-                          src={draft.imageUrl} 
-                          alt="Draft illustration" 
-                          width={800}
-                          height={800}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-auto" 
-                        />
+                        <img src={draft.imageUrl} alt="Draft illustration" className="w-full h-auto" />
                         <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-center justify-center gap-2 opacity-0 group-hover:opacity-100">
                           <button 
                             onClick={() => copyImageToClipboard(draft.imageUrl!)}
@@ -1370,13 +1290,7 @@ export default function NewsDashboard() {
                         </div>
                         {post.imageUrl && (
                           <div className="md:w-48 h-32 rounded-xl overflow-hidden border border-gray-200 shrink-0 relative group">
-                            <Image 
-                              src={post.imageUrl} 
-                              alt="Scheduled post" 
-                              fill
-                              referrerPolicy="no-referrer"
-                              className="w-full h-full object-cover" 
-                            />
+                            <img src={post.imageUrl} alt="Scheduled post" className="w-full h-full object-cover" />
                             <div className="absolute inset-0 bg-black/0 group-hover:bg-black/20 transition-colors flex items-center justify-center opacity-0 group-hover:opacity-100">
                               <button 
                                 onClick={() => copyImageToClipboard(post.imageUrl!)}

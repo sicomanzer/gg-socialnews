@@ -1,17 +1,12 @@
-import type { Metadata } from "next";
-import Script from "next/script";
-import "./globals.css";
+import type {Metadata} from 'next';
+import './globals.css'; // Global styles
 
 export const metadata: Metadata = {
-  title: "AI Social Media Content Generator",
-  description: "Generate engaging social media content with AI",
+  title: 'My Google AI Studio App',
+  description: 'My Google AI Studio App',
 };
 
-export default function RootLayout({
-  children,
-}: Readonly<{
-  children: React.ReactNode;
-}>) {
+export default function RootLayout({children}: {children: React.ReactNode}) {
   return (
     <html lang="en">
       <body suppressHydrationWarning>{children}</body>
